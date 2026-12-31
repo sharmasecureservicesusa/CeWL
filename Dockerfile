@@ -1,10 +1,13 @@
-FROM ruby:2.5-alpine
+FROM ruby:3-alpine
 
-ENV RUBYOPT "rubygems"
+LABEL org.opencontainers.image.description A docker image to help users run CeWL without having to install all the Ruby dependencies.
 
-COPY Gemfile /usr/src/CeWl/
-WORKDIR /usr/src/CeWl
+ENV RUBYOPT="rrubygems"
 
+COPY Gemfile /usr/src/CeWL/
+WORKDIR /usr/src/CeWL
+
+RUN apk add gcompat
 RUN set -ex \
     && apk add  --no-cache --virtual .build-deps build-base \
     && gem install bundler \

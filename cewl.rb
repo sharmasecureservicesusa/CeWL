@@ -9,23 +9,26 @@
 # * A list of all email addresses found in mailto links
 # * A list of usernames/author details from meta data found in any documents on the site
 # * Groups of words up to the specified group size
+# * URL paths, subdomains, and domains (with --capture-* options)
 #
 # URL: The site to spider.
 #
 # Author:: Robin Wood (robin@digi.ninja)
-# Copyright:: Copyright (c) Robin Wood 2018
+# Copyright:: Copyright (c) Robin Wood 2026
 # Licence:: CC-BY-SA 2.0 or GPL-3+
 #
 
-VERSION = "5.5.2 (Grouping)"
+VERSION = "6.3.1 (GetOptLong Deps)"
 
 puts "CeWL #{VERSION} Robin Wood (robin@digi.ninja) (https://digi.ninja/)\n"
 
 begin
 	require 'getoptlong'
+        require 'public_suffix'
 	require 'spider'
 	require 'nokogiri'
 	require 'net/http'
+    require "cgi"
 rescue LoadError => e
 	# Catch error and provide feedback on installing gem
 	if e.to_s =~ /cannot load such file -- (.*)/
@@ -169,7 +172,11 @@ class MySpiderInstance<SpiderInstance
 
 				y = []
 				x.select do |a_url, parsed_url|
-					y << [a_url, parsed_url] if allowable_url?(a_url, parsed_url)
+                    if (not parsed_url.nil?) then
+                      if (parsed_url.scheme == "mailto" or parsed_url.scheme == "http" or parsed_url.scheme == "https") then
+                        y << [a_url, parsed_url] if allowable_url?(a_url, parsed_url)
+                      end
+                    end
 				end
 
 				y.each do |a_url, parsed_url|
@@ -288,25 +295,14 @@ class MySpiderInstance<SpiderInstance
 	end
 
 	# Overriding so that I can get it to ignore direct names - i.e. #name
-	def construct_complete_url(base_url, additional_url, parsed_additional_url = nil) #:nodoc:
+	def construct_complete_url(base_url, additional_url) #:nodoc:
 		return nil if additional_url =~ /^#/
 
-		parsed_additional_url ||= URI.parse(additional_url)
-		if parsed_additional_url.scheme.nil?
-			u = base_url.is_a?(URI) ? base_url : URI.parse(base_url)
-			if additional_url[0].chr == '/'
-				url = "#{u.scheme}://#{u.host}:#{u.port}#{additional_url}"
-			elsif u.path.nil? || u.path == ''
-				url = "#{u.scheme}://#{u.host}:#{u.port}/#{additional_url}"
-			elsif u.path[0].chr == '/'
-				url = "#{u.scheme}://#{u.host}:#{u.port}#{u.path}/#{additional_url}"
-			else
-				url = "#{u.scheme}://#{u.host}:#{u.port}/#{u.path}/#{additional_url}"
-			end
-		else
-			url = additional_url
+		begin
+			URI.join(base_url.to_s, additional_url).to_s
+		rescue URI::InvalidURIError
+			nil
 		end
-		return url
 	end
 
 	# Overriding the original spider one as it doesn't find hrefs very well
@@ -333,8 +329,8 @@ class MySpiderInstance<SpiderInstance
 					nil
 				else
 					begin
-						parsed_link = URI.parse(link)
-						parsed_link.fragment == '#' ? nil : construct_complete_url(base_url, link, parsed_link)
+							parsed_link = URI.parse(link)
+							parsed_link.fragment == '#' ? nil : construct_complete_url(base_url, link)
 					rescue
 						nil
 					end
@@ -438,7 +434,7 @@ class Tree
 
 	# Push an item onto the tree
 	def push(value)
-		puts "Pushing #{value}" if @debug
+		puts "Adding #{value} to the tree" if @debug
 		key = value.keys.first
 		value = value.values_at(key).first
 
@@ -452,10 +448,21 @@ class Tree
 				@children << child
 			else
 				@children.each { |node|
-					if node.data.value == key && node.data.depth<@max_depth
-						child = Tree.new(key, value, node.data.depth + 1, @debug)
-						@children << child
-					end
+                    # Ignore the max depth for mailto links.
+                    # This is not a good way to do this, but it will work for now
+                    # and we all know dirty hacks stay around forever so don't
+                    # expect this to be fixed for a while.
+                    if value =~ /^mailto:/ then
+                      if node.data.value == key then
+                          child = Tree.new(key, value, node.data.depth + 1, @debug)
+                          @children << child
+                      end
+                    else
+                      if node.data.value == key && node.data.depth<@max_depth then
+                          child = Tree.new(key, value, node.data.depth + 1, @debug)
+                          @children << child
+                      end
+                    end
 				}
 			end
 		end
@@ -467,6 +474,7 @@ opts = GetoptLong.new(
 		['--keep', '-k', GetoptLong::NO_ARGUMENT],
 		['--depth', '-d', GetoptLong::REQUIRED_ARGUMENT],
 		['--min_word_length', "-m", GetoptLong::REQUIRED_ARGUMENT],
+		['--max_word_length', "-x", GetoptLong::REQUIRED_ARGUMENT],
 		['--no-words', "-n", GetoptLong::NO_ARGUMENT],
 		['--groups', "-g", GetoptLong::REQUIRED_ARGUMENT],
 		['--offsite', "-o", GetoptLong::NO_ARGUMENT],
@@ -482,6 +490,10 @@ opts = GetoptLong.new(
 		['--convert-umlauts', GetoptLong::NO_ARGUMENT],
 		['--meta', "-a", GetoptLong::NO_ARGUMENT],
 		['--email', "-e", GetoptLong::NO_ARGUMENT],
+		['--capture-paths', GetoptLong::NO_ARGUMENT],
+		['--capture-subdomains', GetoptLong::NO_ARGUMENT],
+		['--capture-domain', GetoptLong::NO_ARGUMENT],
+		['--capture-url-structure', GetoptLong::NO_ARGUMENT],
 		['--count', '-c', GetoptLong::NO_ARGUMENT],
 		['--auth_user', GetoptLong::REQUIRED_ARGUMENT],
 		['--auth_pass', GetoptLong::REQUIRED_ARGUMENT],
@@ -492,6 +504,8 @@ opts = GetoptLong.new(
 		['--proxy_username', GetoptLong::REQUIRED_ARGUMENT],
 		['--proxy_password', GetoptLong::REQUIRED_ARGUMENT],
 		["--verbose", "-v", GetoptLong::NO_ARGUMENT],
+		["--keep-js", GetoptLong::NO_ARGUMENT],
+		["--keep-css", GetoptLong::NO_ARGUMENT],
 		["--debug", GetoptLong::NO_ARGUMENT]
 )
 
@@ -504,6 +518,7 @@ def usage
 	-k, --keep: Keep the downloaded file.
 	-d <x>,--depth <x>: Depth to spider to, default 2.
 	-m, --min_word_length: Minimum word length, default 3.
+	-x, --max_word_length: Maximum word length, default unset.
 	-o, --offsite: Let the spider visit other sites.
 	--exclude: A file containing a list of paths to exclude
 	--allowed: A regex pattern that path must match to be followed
@@ -516,11 +531,17 @@ def usage
 	--convert-umlauts: Convert common ISO-8859-1 (Latin-1) umlauts (ä-ae, ö-oe, ü-ue, ß-ss)
 	-a, --meta: include meta data.
 	--meta_file file: Output file for meta data.
+	--capture-paths: Add URL path components to wordlist.
+	--capture-subdomains: Add subdomain components to wordlist.
+	--capture-domain: Add main domain to wordlist.
+	--capture-url-structure: Capture domain, paths, and subdomains (all URL structure).
 	-e, --email: Include email addresses.
 	--email_file <file>: Output file for email addresses.
 	--meta-temp-dir <dir>: The temporary directory used by exiftool when parsing files, default /tmp.
 	-c, --count: Show the count for each word found.
 	-v, --verbose: Verbose.
+	--keep-js: By default all JavaScript is removed, use this to keep it
+	--keep-css: By default all CSS is removed, use this to keep it
 	--debug: Extra debug information.
 
 	Authentication
@@ -555,6 +576,7 @@ exclude_array = []
 allowed_pattern = nil
 depth = 2
 min_word_length = 3
+max_word_length = -1
 email = false
 meta = false
 wordlist = true
@@ -566,6 +588,10 @@ words_with_numbers = false
 convert_umlauts = false
 show_count = false
 auth_type = nil
+capture_paths = false
+capture_subdomains = false
+capture_domain = false
+capture_url_structure = false
 auth_user = nil
 auth_pass = nil
 
@@ -592,6 +618,10 @@ begin
 				words_with_numbers = true
 			when "--convert-umlauts"
 				convert_umlauts = true
+			when "--keep-css"
+				strip_css = false
+			when "--keep-js"
+				strip_js = false
 			when "--count"
 				show_count = true
 			when "--meta-temp-dir"
@@ -615,12 +645,30 @@ begin
 				meta_outfile = arg
 			when "--meta"
 				meta = true
+			when "--capture-paths"
+				capture_paths = true
+				puts "Will capture URL paths" if verbose
+			when "--capture-subdomains"
+				capture_subdomains = true
+				puts "Will capture subdomains" if verbose
+			when "--capture-domain"
+				capture_domain = true
+				puts "Will capture domain" if verbose
+			when "--capture-url-structure"
+				capture_url_structure = true
+				capture_paths = true
+				capture_subdomains = true
+				capture_domain = true
+				puts "Will capture all URL structure (domain, paths, subdomains)" if verbose
 			when "--groups"
 				groups = arg.to_i
 			when "--email_file"
 				email_outfile = arg
 			when "--email"
 				email = true
+			when '--max_word_length'
+				max_word_length = arg.to_i
+				usage if max_word_length < 1
 			when '--min_word_length'
 				min_word_length = arg.to_i
 				usage if min_word_length < 1
@@ -708,6 +756,92 @@ if ARGV.length != 1
 	exit 1
 end
 
+# Function to extract path components from URL
+def extract_path_components(url, verbose=false)
+	components = []
+	begin
+		parsed = URI.parse(url)
+		if parsed.path && parsed.path != "/"
+			# Split path and filter out empty strings
+			path_parts = parsed.path.split('/').reject(&:empty?)
+			# Add each path component
+			path_parts.each do |part|
+				# Clean up the path part (remove extensions, parameters, etc.)
+				clean_part = part.gsub(/\?.*$/, '') # Remove query parameters
+				clean_part = clean_part.gsub(/\.[^.]*$/, '') # Remove file extension
+				clean_part = clean_part.gsub(/[^a-zA-Z0-9\-_]/, '') # Keep alphanumeric, dash, underscore
+				components << clean_part if clean_part.length >= 3
+				puts "Extracted path component: #{clean_part}" if verbose
+			end
+		end
+	rescue => e
+		puts "Error parsing URL #{url} for paths: #{e}" if verbose
+	end
+	components
+end
+
+# Function to extract subdomain components
+def extract_subdomain_components(url, verbose=false)
+	components = []
+	begin
+		parsed = URI.parse(url)
+		if parsed.host
+			begin
+				# Use public_suffix to properly parse the domain structure
+				parsed_host = PublicSuffix.parse(parsed.host)
+				
+				# Get the full host and split it
+				host_parts = parsed.host.split('.')
+				domain_parts = parsed_host.domain.split('.')
+				
+				# Subdomains are everything before the domain
+				subdomain_count = host_parts.length - domain_parts.length
+				if subdomain_count > 0
+					(0...subdomain_count).each do |i|
+						components << host_parts[i]
+						puts "Extracted subdomain component: #{host_parts[i]}" if verbose
+					end
+				end
+			rescue PublicSuffix::DomainInvalid => e
+				# Fallback to simple method if parsing fails
+				host_parts = parsed.host.split('.')
+				if host_parts.length > 2
+					(0...host_parts.length-2).each do |i|
+						components << host_parts[i]
+						puts "Extracted subdomain component: #{host_parts[i]}" if verbose
+					end
+				end
+			end
+		end
+	rescue => e
+		puts "Error extracting subdomain from #{url}: #{e}" if verbose
+	end
+	components
+end
+
+# Function to extract domain
+def extract_domain(url, verbose=false)
+	begin
+		parsed = URI.parse(url)
+		if parsed.host
+			begin
+				# Use public_suffix to get the registrable domain (handles co.uk, etc.)
+				parsed_host = PublicSuffix.parse(parsed.host)
+				return parsed_host.domain
+			rescue PublicSuffix::DomainInvalid => e
+				# Fallback to simple method if parsing fails
+				host_parts = parsed.host.split('.')
+				if host_parts.length >= 2
+					return host_parts[-2..-1].join('.')
+				end
+			end
+		end
+	rescue => e
+		puts "Error extracting domain from #{url}: #{e}" if verbose
+	end
+	nil
+end
+
 url = ARGV.shift
 
 # Must have protocol
@@ -752,7 +886,7 @@ else
 	email_outfile_file = outfile_file
 end
 
-if meta_outfile && email
+if meta_outfile && meta
 	begin
 		meta_outfile_file = File.new(meta_outfile, "w")
 	rescue
@@ -806,8 +940,9 @@ catch :ctrl_c do
 						end
 
 						puts "Found: #{a_url_parsed.path}" if @debug
-						if exclude_array.include?(a_url_parsed.path)
-							puts "Excluding path: #{a_url_parsed.path}" if verbose
+
+						if exclude_array.include?(a_url_parsed.request_uri)
+							puts "Excluding page: #{a_url_parsed.request_uri}" if verbose
 							allow = false
 						end
 
@@ -896,18 +1031,54 @@ catch :ctrl_c do
 					dom.css('style').remove if strip_css
 					body = dom.to_s
 
-					# Get meta data
-					if /.*<meta.*description.*content\s*=[\s'"]*(.*)/i.match(body)
-						description = $1
-						body += description.gsub(/[>"\/']*/, "")
-					end
+					# Pull structured meta content from the DOM
+					description = dom.at_xpath("//meta[translate(@name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='description']/@content")&.text
+					keywords = dom.at_xpath("//meta[translate(@name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='keywords']/@content")&.text
 
-					if /.*<meta.*keywords.*content\s*=[\s'"]*(.*)/i.match(body)
-						keywords = $1
-						body += keywords.gsub(/[>"\/']*/, "")
-					end
+					body += " #{description}" if description && !description.empty?
+					body += " #{keywords}" if keywords && !keywords.empty?
 
 					puts body if debug
+
+					# Capture URL structure components if requested
+					if capture_paths || capture_subdomains || capture_domain
+						if capture_paths
+							path_components = extract_path_components(a_url, verbose)
+							path_components.each do |component|
+								if component.length >= min_word_length
+									if !word_hash.has_key?(component)
+										word_hash[component] = 0
+									end
+									word_hash[component] += 1
+									puts "Captured path component: #{component}" if verbose
+								end
+							end
+						end
+
+						if capture_subdomains
+							subdomain_components = extract_subdomain_components(a_url, verbose)
+							subdomain_components.each do |component|
+								if component.length >= min_word_length
+									if !word_hash.has_key?(component)
+										word_hash[component] = 0
+									end
+									word_hash[component] += 1
+									puts "Captured subdomain component: #{component}" if verbose
+								end
+							end
+						end
+
+						if capture_domain
+							domain = extract_domain(a_url, verbose)
+							if domain && domain.length >= min_word_length
+								if !word_hash.has_key?(domain)
+									word_hash[domain] = 0
+								end
+								word_hash[domain] += 1
+								puts "Captured domain: #{domain}" if verbose
+							end
+						end
+					end
 
 					# This bit will not normally fire as all JavaScript is stripped out
 					# by the Nokogiri remove a few lines before this.
@@ -923,17 +1094,12 @@ catch :ctrl_c do
 						re = Regexp.escape(full_match)
 						body.gsub!(/#{re}/, "")
 
-						if j_url !~ /https?:\/\//i
-							parsed = URI.parse(a_url)
-							protocol = parsed.scheme
-							host = parsed.host
-
-							domain = "#{protocol}://#{host}"
-
-							j_url = domain + j_url
-							j_url += $1 if j_url[0] == "/" && parsed.path =~ /(.*)\/.*/
-
-							puts "Relative URL found, adding domain to make #{j_url}" if verbose
+						begin
+							j_url = URI.join(a_url, j_url).to_s
+							puts "Resolved redirect to #{j_url}" if verbose
+						rescue URI::InvalidURIError => e
+							puts "Invalid Javascript redirect URL #{j_url} on #{a_url}" if verbose
+							next
 						end
 
 						x = {a_url => j_url}
@@ -967,8 +1133,8 @@ catch :ctrl_c do
 					# Strip html tags
 					words = body.gsub(/<\/?[^>]*>/, "")
 
-					# Check if this is needed
-					words.gsub!(/&[a-z]*;/, "")
+					# Decode HTML entities
+					words = CGI.unescapeHTML(words)
 
 					begin
 						#if file_extension !~ /^((doc|dot|ppt|pot|xls|xlt|pps)[xm]?)|(ppam|xlsb|xlam|pdf|zip|gz|zip|bz2|css|png|gif|jpg|#)$/
@@ -982,11 +1148,14 @@ catch :ctrl_c do
 								# this block outside the if statement
 								# I've put it in here as some docs contain email addresses that have nothing to do with the target
 								# so give false positive type results
+								email_regex = /\b[-A-Z0-9._%+]+@(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z]{2,63}\b/i
+
 								words.each_line do |word|
-									while /\b([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,4})\b/i.match(word)
-										puts "Found #{$1} on page #{a_url}" if verbose
-										email_arr << $1
-										word = word.gsub(/#{$1}/, "")
+									while (match = email_regex.match(word))
+										email = match[0]
+										puts "Found #{email} on page #{a_url}" if verbose
+										email_arr << email
+										word = word.sub(email, "")
 									end
 								end
 							end
@@ -1015,7 +1184,7 @@ catch :ctrl_c do
 							# Add to the array
 							group_words = []
 							words.split(" ").each do |word|
-								if word.length >= min_word_length
+								if word.length >= min_word_length and (max_word_length == -1 or word.length <= max_word_length)
 									word_hash[word] = 0 if !word_hash.has_key?(word)
 									word_hash[word] += 1
 								end
